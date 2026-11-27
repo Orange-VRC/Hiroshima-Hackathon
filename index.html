@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ヒロシマ鮮魚AIマッチ v4.1</title>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700;900&display=swap" rel="stylesheet">
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.24.7/babel.min.js"></script>
+<style>
+:root{--bg:#f3f8fb;--card:#fff;--ink:#0f2a3a;--mute:#5b7384;--line:#dbe8ee;--sea:#0b6e99;--leaf:#2f9e5b;--leaf-bg:#e6f5ec;--warn:#c62828;--warn-bg:#fdecec;--sea-bg:#e3f1f8;--amb:#8a4f00;--amb-bg:#fff4e0;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);box-sizing:border-box}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0c1a22;--card:#12262f;--ink:#e6f1f6;--mute:#93aebd;--line:#22404d;--sea:#4fb6e3;--leaf:#5ccf8c;--leaf-bg:#143626;--warn:#ff8a80;--warn-bg:#3a1a1a;--sea-bg:#12384a;--amb:#ffc46b;--amb-bg:#3a2d12}}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{background:var(--bg);color:var(--ink);font-family:"Noto Sans JP","Hiragino Sans",system-ui,sans-serif}
+.card{background:var(--card);border:1px solid var(--line)}.mute{color:var(--mute)}
+.pop{animation:pop .25s ease-out}@keyframes pop{from{opacity:0;transform:scale(.97)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.pop{animation:none}}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const {useState}=React;
+const yen=n=>"¥"+Math.round(n).toLocaleString();
+const BIZ=["イタリアン","和食","居酒屋"];
+const DELIVERY=1200;            // 草津港→中区 約6km 一律（確定計算・AI非依存）
+const TAGS={fish:["未利用魚・混獲","サイズ不揃い","競り後の売れ残り"],veg:["外皮に傷あり","サイズ・形が不揃い","熟しすぎ・規格外"]};
+const hhmm=d=>String(d.getHours()).padStart(2,"0")+":"+String(d.getMinutes()).padStart(2,"0");
+const etaFromNow=()=>hhmm(new Date(Date.now()+35*60000));
+
+/* ===== AI翻訳：Netlify Functions経由でGemini APIを呼ぶ（失敗時はカテゴリ別テンプレートへ自動フォールバック）=====
+   payload : {category:'fish'|'veg', name, origin, kg, price, reason, safety:'cook'|'raw', allergen:string}
+   response: {risk, avoid, menus:{業態:[2]}, steps:{業態:[3]}|[3], aiPowered:true}
+   内部形式: {risk:{risk,avoid}, menus, steps:{業態:[3]}, aiPowered:boolean} */
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const perBiz=arr=>Object.fromEntries(BIZ.map(b=>[b,arr]));
+const RAW_NG=/刺身|カルパッチョ|ユッケ|寿司|たたき|セビーチェ|漬け丼|生食|生ハム/;   // 要加熱品に生食メニューが混ざったら破棄
+const FISH_NG=/ウロコ|三枚|エラ|内臓|腹骨|中骨|血合い/;                              // 野菜・果物に魚の下処理が混ざったら破棄
+
+function fallbackAI(p){
+  const b=p.name.replace(/^未利用魚\s*/,"");const cook=p.safety==="cook";
+  if(p.category==="veg"){
+    return{risk:`形・サイズの不揃いや外皮の傷、鮮度ムラが出やすい。出品理由「${p.reason}」により、傷み・変色部分を取り除く手間が増える。`,
+      avoid:cook?"傷・変色部分を厚めに取り除き、カットサイズをそろえてしっかり加熱し、火の通りを均一にする。":"流水でよく洗い、傷・変色部分を削ぎ落とす。皮を使う場合は塩もみ洗浄し、迷う部分は果汁・加熱用に回す。",
+      menus:cook?{イタリアン:[`${b}のグリル ハーブオイル`,`${b}の煮込み トマトソース`],和食:[`${b}の煮物`,`${b}の味噌炒め`],居酒屋:[`${b}の素揚げ`,`${b}の甘辛炒め`]}
+               :{イタリアン:[`${b}のサラダ レモンドレッシング`,`${b}のマリネ`],和食:[`${b}の浅漬け`,`${b}の酢の物`],居酒屋:[`${b}のスティックサラダ`,`${b}の塩昆布和え`]},
+      steps:perBiz(["流水でこすり洗いし、土・汚れを落として傷・変色部分を確認する。","傷んだ部分を厚めに取り除き、皮は用途に合わせてむく（皮を使う場合は塩もみ洗浄）。",cook?"火の通りが均一になるサイズにカットし、水気を切って冷蔵。加熱は中心まで十分に。":"用途に合わせてカットし、水気を切って冷蔵。当日〜翌日に使い切る。"]),aiPowered:false};
+  }
+  return{risk:`魚種により臭み・小骨・身崩れの可能性。出品理由「${p.reason}」により、個体ごとの大きさ・状態にばらつきがあります。`,
+    avoid:cook?"血合い・腹膜を除去し、塩振り後に水気を拭いてワインや香草と加熱（中心部75℃以上）。サイズ差は切り身の厚みで加熱時間を調整。":"当日中に使い切り、10℃以下で冷蔵管理。目視・においで状態を確認し、迷う場合は加熱調理に切り替える。",
+    menus:cook?{イタリアン:[`${b}のアクアパッツァ`,`${b}のムニエル 広島レモンバターソース`],和食:[`${b}の塩焼き`,`${b}の煮付け`],居酒屋:[`${b}の唐揚げ`,`${b}のねぎ味噌焼き`]}
+             :{イタリアン:[`${b}のカルパッチョ レモン風味`,`${b}のアクアパッツァ`],和食:[`${b}の刺身盛り`,`${b}の塩焼き`],居酒屋:[`${b}の漬け丼`,`${b}の唐揚げ`]},
+    steps:perBiz(["ウロコ・内臓・エラを除き、腹の膜と血合いを流水で洗い落とす。","三枚におろし、腹骨・中骨周りの小骨を骨抜きで除去。皮は用途に合わせて引く。",cook?"塩を振って10分置き、水気を拭いて酒か白ワインに漬けて冷蔵。加熱は中心部75℃以上。":"水気を拭いて冷蔵（10℃以下）。提供は当日中に。"]),aiPowered:false};
+}
+
+async function translateWithAI(payload){
+  try{
+    const ctl=new AbortController();const timer=setTimeout(()=>ctl.abort(),20000);
+    const res=await fetch('/.netlify/functions/translate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),signal:ctl.signal});
+    clearTimeout(timer);
+    if(!res.ok)throw new Error('HTTP '+res.status);           // 未接続(404)・回数上限(429)・サーバーエラー
+    const d=await res.json();
+    const steps=Array.isArray(d.steps)?perBiz(d.steps):d.steps;
+    const okArr=(a,n)=>Array.isArray(a)&&a.length>=n&&a.every(x=>typeof x==="string");
+    if(typeof d.risk!=="string"||typeof d.avoid!=="string"||!d.menus||!steps||!BIZ.every(b=>okArr(d.menus[b],2)&&okArr(steps[b],3)))throw new Error('bad schema');
+    const text=JSON.stringify([d.menus,steps]);
+    if(payload.safety==="cook"&&RAW_NG.test(JSON.stringify(d.menus)))throw new Error('raw menu in cook-only item');
+    if(payload.category==="veg"&&FISH_NG.test(text))throw new Error('fish steps in vegetable');
+    return{risk:{risk:d.risk,avoid:d.avoid},menus:d.menus,steps:Object.fromEntries(BIZ.map(b=>[b,steps[b].slice(0,3)])),aiPowered:d.aiPowered!==false};
+  }catch(e){
+    console.warn('translate fallback:',e);
+    await sleep(900);
+    return fallbackAI(payload);
+  }
+}
+
+const SEED=[
+{id:1,cat:"fish",emoji:"🐟",name:"チヌ（クロダイ）",kg:5,price:2000,origin:"広島湾",reason:"未利用魚（混獲・サイズ不揃い）",heat:"cook",allergens:["エビ・カニ混獲の可能性"],other:"",
+ ai:{risk:{risk:"生息域による磯臭さ・硬いウロコと太い中骨。サイズ不揃いで身厚に差が出て、加熱ムラが起きやすい。",avoid:"血合いと腹膜を徹底除去し、塩振り＋白ワインや香草と加熱して臭みを抑え、身離れを良くする。切り身の厚みをそろえ、中心部75℃以上まで加熱。"},
+  menus:{イタリアン:["チヌのアクアパッツァ 広島レモン添え","チヌのムニエル 広島レモンバターソース"],和食:["チヌの塩焼き 柚子胡椒","チヌの煮付け"],居酒屋:["チヌの唐揚げ 甘酢あん","チヌ骨せんべい"]},
+  prep:["ウロコを尾から頭へ引き取り、内臓・エラ・腹膜と血合いを流水で洗い落とす。","三枚におろし、太い中骨と腹骨をそぎ、血合い骨は骨抜きで除去する。","全体に塩を振り10分置いて水気を拭き、白ワイン（または酒）をまぶして冷蔵。加熱は中心部75℃以上。"]}},
+{id:2,cat:"fish",emoji:"🐠",name:"ボラ",kg:6,price:1500,origin:"太田川河口",reason:"未利用魚（卵なし・競り後の売れ残り）",heat:"cook",allergens:[],other:"寄生虫リスクあり（生食不可）",
+ ai:{risk:{risk:"特有の泥臭さ・寄生虫リスク。競り後の売れ残りのため、鮮度に個体差がある。",avoid:"皮引き後に塩と酒（または白ワイン）で下処理し、中心部75℃以上で十分に加熱。当日中に使い切り、異臭のある個体は使わない。"},
+  menus:{イタリアン:["ボラの白ワイン蒸し ハーブ添え","ボラのコンフィ レモンバター"],和食:["ボラの西京焼き","ボラの南蛮漬け"],居酒屋:["ボラのフライ タルタル","ボラの竜田揚げ"]},
+  prep:["ウロコと内臓を除き、腹の黒い膜と血合いを洗う。頭・背ビレ・尾を落とす。","三枚におろして皮を引く。泥臭さが残りやすい腹身は厚めに腹骨をそぐ。","塩を振って15分置き水気を拭き、酒か白ワインに10分漬ける。加熱は中心部75℃以上。"]}},
+{id:3,cat:"veg",emoji:"🍋",name:"広島産レモン（規格外）",kg:6,price:1800,origin:"大崎上島",reason:"外皮に傷あり・サイズ不揃い（味は同等）",heat:"raw",allergens:[],other:"防かび剤の使用有無を要確認（皮を使う場合）",
+ ai:{risk:{risk:"外皮の傷・防かび剤の有無。サイズ不揃いで果汁量にばらつきが出る。",avoid:"傷部分を薄く削ぎ落とし、皮を使う料理は塩もみ洗浄、または果汁メインのレシピに振り分ける。"},
+  menus:{イタリアン:["レモンクリームパスタ","レモンのグラニータ"],和食:["レモン塩だれの鶏の炙り","レモン酢の酢の物"],居酒屋:["自家製レモンサワー","鶏の唐揚げ 丸ごとレモン添え"]},
+  prep:["流水と塩でこすり洗いし、傷・変色部分を確認する。","傷の部分をピーラーで薄く削ぐ。皮を使う分は塩もみ後に熱湯をさっとかける（防かび剤が不明なら果汁のみ使用）。","果汁用は半割りで搾り、皮用はゼスト・薄切りに分けて冷蔵。当日〜翌日に使い切る。"]}}
+];
+
+function Thumb({it,cls}){return it.photo?<img src={it.photo} alt="" className={cls+" object-cover rounded-xl"}/>:<div className={cls+" grid place-items-center text-5xl"}>{it.emoji}</div>}
+
+function SafetyBlock({it}){
+  return <div className="rounded-xl p-3 border-2" style={{borderColor:"var(--warn)",background:"var(--warn-bg)"}} role="alert">
+    <div className="font-bold text-sm" style={{color:"var(--warn)"}}>🛡 安全表示・出品理由（出品者が入力・固定。AIは変更できません）</div>
+    <div className="flex flex-wrap gap-2 mt-2">
+      <span className="text-xs font-bold px-2.5 py-1 rounded-md text-white" style={{background:it.heat==="cook"?"#c62828":"#0b6e99"}}>{it.heat==="cook"?"🔥 要加熱（生食不可）":"✅ 生食可（鮮度良好・処理済み）"}</span>
+      {it.allergens.map(a=><span key={a} className="text-xs font-bold px-2.5 py-1 rounded-md text-white" style={{background:"#c62828"}}>⚠️ アレルギー特定原材料：{a}</span>)}
+      {it.other&&<span className="text-xs font-bold px-2.5 py-1 rounded-md text-white" style={{background:"#c62828"}}>⚠️ {it.other}</span>}</div>
+    <div className="text-sm mt-2"><b>市場に出せない理由（出品者記載）：</b>{it.reason}</div>
+    <div className="text-xs mute mt-2">最終判断は調理担当者の確認に基づきます。</div></div>}
+
+function AiBadge({v}){ if(v===undefined)return null;
+  return <span className="text-xs font-bold px-2 py-0.5 rounded-full whitespace-nowrap" style={v?{background:"var(--sea-bg)",color:"var(--sea)"}:{background:"var(--card)",color:"var(--amb)",border:"1px solid var(--amb)"}}>{v?"✨ Gemini AI 翻訳":"⚡ 簡易モード（API混雑時）"}</span>}
+
+function ItemCard({it,biz,onBuy}){
+  const [open,setOpen]=useState(false);
+  const total=it.price+DELIVERY;
+  return <article className="card rounded-2xl overflow-hidden pop">
+    <div className="p-4" style={{background:"var(--bg)",borderBottom:"1px solid var(--line)"}}>
+      <div className="flex items-start gap-3">
+        <Thumb it={it} cls="w-16 h-16 shrink-0"/>
+        <div className="flex-1 min-w-0"><h2 className="font-bold text-lg leading-snug">{it.name}</h2>
+          <div className="text-sm mute">{it.kg}kg ／ {it.origin}</div></div>
+        <div className="text-right"><div className="text-xs mute">商品代</div><div className="text-2xl font-black" style={{color:"var(--sea)"}}>{yen(it.price)}</div></div></div>
+      <div className="rounded-xl p-3 mt-3 text-sm" style={{background:"var(--card)",border:"1px solid var(--line)"}}>
+        <div className="text-xs font-bold mute mb-1">📐 確定計算（AI非依存）</div>
+        商品代 {yen(it.price)} ＋ Uber Direct配送料 {yen(DELIVERY)} ＝ <b>送料込み合計 {yen(total)}</b>
+        <span className="mute">（1kgあたり {yen(total/it.kg)}）</span>
+        <div className="text-xs mute mt-1">広島市中央卸売市場［西区草津港］→ 中区エリア（約6km）の一律配送料</div></div></div>
+    <div className="p-4 space-y-4">
+      <SafetyBlock it={it}/>
+      <div className="rounded-xl p-3 border" style={{borderColor:"var(--amb)",background:"var(--amb-bg)"}}>
+        <div className="flex flex-wrap items-center justify-between gap-1"><div className="font-bold text-sm" style={{color:"var(--amb)"}}>⚠️ 想定される調理リスクと回避法（AI分析）</div><AiBadge v={it.ai.aiPowered}/></div>
+        <div className="text-xs mt-2 leading-relaxed"><b>【リスク】</b>{it.ai.risk.risk}</div>
+        <div className="text-xs mt-1 leading-relaxed"><b>【回避調理法】</b>{it.ai.risk.avoid}</div></div>
+      <div><div className="text-xs font-bold mute mb-1.5">🤖 AI提案レシピ（{biz}向け）</div>
+        {it.heat==="cook"&&<div className="text-xs font-bold mb-2" style={{color:"var(--warn)"}}>🔥 安全表示（要加熱）に基づき加熱レシピのみ抽出</div>}
+        <div className="flex flex-col gap-2">{it.ai.menus[biz].map(n=><div key={n} className="rounded-xl px-3 py-2 border text-sm font-medium" style={{borderColor:"var(--line)",boxShadow:"inset 3px 0 0 var(--sea)"}}>{n}</div>)}</div></div>
+      <div className="rounded-xl border" style={{borderColor:"var(--line)"}}>
+        <button onClick={()=>setOpen(!open)} aria-expanded={open} className="w-full flex justify-between items-center px-3 py-2.5 text-sm font-bold"><span>🔪 下処理の手順（3ステップ）</span><span>{open?"▲":"▼"}</span></button>
+        {open&&<ol className="px-3 pb-3 space-y-2 pop">{((it.ai.steps&&it.ai.steps[biz])||it.ai.prep).map((s,i)=><li key={i} className="text-sm flex gap-2"><span className="shrink-0 text-xs font-black px-2 py-0.5 rounded h-fit text-white" style={{background:"var(--sea)"}}>STEP {i+1}</span><span>{s}</span></li>)}</ol>}</div>
+      <button onClick={()=>onBuy(it)} className="w-full py-3 rounded-xl font-bold text-white flex items-center justify-center gap-2 hover:opacity-90" style={{background:"#000"}}>
+        <span style={{color:"#06C167"}}>🚚</span> この食材を仕入れる（注文内容を確認）</button>
+    </div></article>}
+
+function ShopView({items,biz,setBiz,onBuy}){
+  return <div className="max-w-5xl mx-auto px-4 py-6">
+    <div className="card rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+      <div><div className="text-xs mute">AIがあなたの業態に合わせて翻訳中</div><h1 className="text-lg font-bold">本日の市場直送 {items.length}件</h1></div>
+      <div className="flex p-1 rounded-full" style={{background:"var(--bg)",border:"1px solid var(--line)"}} role="radiogroup" aria-label="業態">
+        {BIZ.map(b=><button key={b} role="radio" aria-checked={biz===b} onClick={()=>setBiz(b)} className="px-3.5 py-1.5 rounded-full text-sm font-medium" style={biz===b?{background:"var(--sea)",color:"#fff"}:{color:"var(--mute)"}}>{b}</button>)}</div></div>
+    <div className="grid md:grid-cols-2 gap-5 mt-5 items-start">{items.map(it=><ItemCard key={it.id} it={it} biz={biz} onBuy={onBuy}/>)}</div></div>}
+
+function MarketView({onPublish,goShop}){
+  const [f,setF]=useState({cat:"fish",name:"未利用魚 アイゴ",origin:"",kg:"5",price:"1500",tags:[],free:"",heat:null,crab:false,other:""});
+  const [photo,setPhoto]=useState(null);const [dummy,setDummy]=useState(null);const [ph,setPh]=useState("idle");
+  const set=(k,v)=>setF(o=>({...o,[k]:v}));
+  const setCat=c=>setF(o=>({...o,cat:c,tags:[],crab:false,name:(o.name==="未利用魚 アイゴ"||o.name==="折れた大根")?(c==="veg"?"折れた大根":"未利用魚 アイゴ"):o.name}));
+  const kg=parseFloat(f.kg),price=parseInt(f.price);
+  const kgWarn=f.kg!==""&&(kg<3?"3kg未満です。推奨は3〜10kgです。":kg>10?"1箱上限（10kg・保冷梱包込み）を超えています。":"");
+  const priceWarn=f.price!==""&&price<1500?"最低卸値（1,500円）を下回っています。":"";
+  const reason=[...f.tags,f.free.trim()].filter(Boolean).join("／");
+  const ready=f.name.trim()&&kg>0&&price>0&&reason&&f.heat;
+  const st={background:"var(--bg)",borderColor:"var(--line)",color:"var(--ink)"};
+  const inp="w-full rounded-lg px-3 py-2.5 border outline-none focus:ring-2 focus:ring-sky-500 font-normal mt-1";
+  const DUM=["🐟","🐠","🍋","🥬"];
+  const pickFile=e=>{const file=e.target.files[0];if(file){setPhoto(URL.createObjectURL(file));setDummy(null)}};
+  const go=async()=>{setPh("load");
+    const allergens=f.cat==="fish"&&f.crab?["エビ・カニ混獲の可能性"]:[];
+    const payload={category:f.cat,name:f.name.trim(),origin:f.origin.trim(),kg,price,reason,safety:f.heat,allergen:[...allergens,f.other.trim()].filter(Boolean).join("／")};
+    const ai=await translateWithAI(payload);
+    onPublish({id:Date.now(),cat:f.cat,emoji:dummy||(f.cat==="veg"?"🥬":"🐟"),photo,name:payload.name.replace(/^未利用魚\s*/,""),kg,price,origin:payload.origin||"産地未指定（広島市中央卸売市場）",reason,heat:f.heat,allergens,other:f.other.trim(),ai});
+    setPh("done")};
+  return <div className="max-w-xl mx-auto px-4 py-8">
+    <h1 className="text-2xl font-black">市場に出せない理由と安全基準だけ入力</h1>
+    <p className="mute text-sm mt-1">商品説明やレシピは書かなくてOK。市場に出せない理由と安全基準だけ入力すれば、AIが飲食店向けに翻訳します。</p>
+    <div className="card rounded-2xl p-5 mt-5 space-y-5">
+      <div><div className="text-sm font-bold">写真（任意）</div>
+        <div className="mt-1 h-36 rounded-xl border-2 border-dashed grid place-items-center overflow-hidden" style={{borderColor:"var(--sea)",background:"var(--bg)"}}>
+          {photo?<img src={photo} alt="選択した写真" className="h-full w-full object-cover"/>:dummy?<div className="text-6xl">{dummy}</div>:<div className="text-center mute text-sm">📷 写真は未選択</div>}</div>
+        <div className="flex flex-wrap gap-2 mt-2">
+          <label className="px-3 py-1.5 rounded-lg text-sm font-bold text-white cursor-pointer" style={{background:"var(--sea)"}}>画像を選ぶ<input type="file" accept="image/*" className="hidden" onChange={pickFile}/></label>
+          <button onClick={()=>{setPhoto(null);setDummy(DUM[(DUM.indexOf(dummy)+1)%DUM.length])}} className="px-3 py-1.5 rounded-lg text-sm font-bold border" style={{borderColor:"var(--line)"}}>ダミー写真に切替</button></div></div>
+      <div><div className="text-sm font-bold">食材カテゴリ</div>
+        <div className="grid grid-cols-2 gap-2 mt-1" role="radiogroup" aria-label="食材カテゴリ">
+          {[["fish","🐟 魚介類"],["veg","🥬 野菜・果物"]].map(([k,l])=><button key={k} role="radio" aria-checked={f.cat===k} onClick={()=>setCat(k)} className="py-2.5 rounded-xl text-sm font-bold border-2"
+            style={f.cat===k?{background:"var(--sea)",color:"#fff",borderColor:"var(--sea)"}:{borderColor:"var(--line)"}}>{l}</button>)}</div></div>
+      <label className="block text-sm font-bold">品名（必須）<input className={inp} style={st} placeholder={f.cat==="fish"?"例：未利用魚 アイゴ":"例：折れた大根、規格外のレモン"} value={f.name} onChange={e=>set("name",e.target.value)}/></label>
+      <label className="block text-sm font-bold">産地（任意）<input className={inp} style={st} placeholder="例：広島湾" value={f.origin} onChange={e=>set("origin",e.target.value)}/>
+        <span className="text-xs mute font-normal">空欄の場合「産地未指定（広島市中央卸売市場）」と表示</span></label>
+      <div className="grid grid-cols-2 gap-3">
+        <label className="block text-sm font-bold">重量 kg（必須）<input className={inp} style={st} inputMode="decimal" value={f.kg} onChange={e=>set("kg",e.target.value)}/>
+          <span className="text-xs mute font-normal">推奨3〜10kg／1箱上限10kg（保冷梱包込み）</span>{kgWarn&&<span className="block text-xs font-bold mt-1" style={{color:"var(--amb)"}}>⚠ {kgWarn}</span>}</label>
+        <label className="block text-sm font-bold">希望卸値 円（必須）<input className={inp} style={st} inputMode="numeric" value={f.price} onChange={e=>set("price",e.target.value)}/>
+          <span className="text-xs mute font-normal">最低1,500円以上</span>{priceWarn&&<span className="block text-xs font-bold mt-1" style={{color:"var(--amb)"}}>⚠ {priceWarn}</span>}</label></div>
+      <div><div className="text-sm font-bold">市場に出せない理由・状態（必須・AI非依存）</div>
+        <div className="flex flex-wrap gap-2 mt-2">{TAGS[f.cat].map(t=>{const on=f.tags.includes(t);
+          return <button key={t} onClick={()=>set("tags",on?f.tags.filter(x=>x!==t):[...f.tags,t])} aria-pressed={on} className="px-3 py-1.5 rounded-full text-sm font-medium border" style={on?{background:"var(--sea)",color:"#fff",borderColor:"var(--sea)"}:{borderColor:"var(--line)"}}>{t}</button>})}</div>
+        <textarea rows={2} className={inp} style={st} placeholder="自由記述（例：台風で水揚げ量が多くサイズが小さい）" value={f.free} onChange={e=>set("free",e.target.value)}/>
+        <div className="text-xs mute mt-1">リスクになり得る理由はAIに推測させず、出品者が明記します。</div></div>
+      <fieldset className="rounded-xl p-3 border-2" style={{borderColor:"var(--warn)"}}>
+        <legend className="px-2 text-sm font-bold" style={{color:"var(--warn)"}}>安全基準（必須・AI判定の対象外）</legend>
+        {[["cook","要加熱（生食不可）",""],["raw","生食可","鮮度良好・処理済み"]].map(([v,l,d])=>
+          <label key={v} className="flex items-center gap-2 py-1.5 text-sm"><input type="radio" name="heat" checked={f.heat===v} onChange={()=>set("heat",v)}/><b>{l}</b><span className="mute">{d}</span></label>)}
+        {f.cat==="fish"&&<label className="flex items-center gap-2 pt-2 text-sm border-t mt-1" style={{borderColor:"var(--line)"}}><input type="checkbox" checked={f.crab} onChange={e=>set("crab",e.target.checked)}/>エビ・カニ混獲の可能性あり</label>}
+        <label className="block text-sm mt-2 font-bold">その他のアレルギー表示<input className={inp} style={st} placeholder="該当時は必ず記入（例：小麦・卵を含む加工済み）" value={f.other} onChange={e=>set("other",e.target.value)}/></label></fieldset>
+      <button onClick={go} disabled={!ready||ph==="load"} className="w-full py-3.5 rounded-xl font-bold text-white disabled:opacity-50" style={{background:"var(--sea)"}}>{ph==="load"?"AIが翻訳中…":"✨ AIで翻訳して出品する"}</button>
+      {!ready&&ph!=="load"&&<div className="text-xs mute">※ 品名・重量・卸値・出品できない理由・加熱区分の選択が必要です。</div>}
+      {ph==="load"&&<div className="text-xs mute space-y-1"><div>✔ 3業態分のレシピを抽出（安全区分を厳守）</div><div>✔ 調理リスクと回避法・下処理3ステップを生成</div><div>✔ 安全基準・出品理由・送料込み金額を固定</div></div>}
+      {ph==="done"&&<div className="rounded-xl p-4 text-sm pop" style={{background:"var(--leaf-bg)"}}><div className="font-bold">✅ 出品しました。飲食店側の先頭に表示されています。</div>
+        <button onClick={goShop} className="mt-2 font-bold underline" style={{color:"var(--sea)"}}>飲食店側で確認する</button></div>}
+    </div></div>}
+
+function ConfirmModal({it,eta,close,confirm}){ if(!it)return null;
+  const total=it.price+DELIVERY;
+  return <div className="fixed inset-0 z-30 grid place-items-center p-4 overflow-y-auto" style={{background:"rgba(7,30,44,.55)"}} onClick={close}>
+    <div role="dialog" aria-modal="true" className="card rounded-2xl p-6 max-w-md w-full pop" onClick={e=>e.stopPropagation()}>
+      <h3 className="text-xl font-bold">注文内容の確認</h3>
+      <div className="rounded-xl p-3 mt-3 text-sm space-y-1.5" style={{background:"var(--bg)"}}>
+        <div className="font-bold">{it.name} {it.kg}kg ／ {it.origin}</div>
+        <div className="flex justify-between"><span className="mute">商品代</span><span>{yen(it.price)}</span></div>
+        <div className="flex justify-between"><span className="mute">Uber Direct配送料</span><span>{yen(DELIVERY)}</span></div>
+        <div className="flex justify-between font-black text-base pt-1.5 border-t" style={{borderColor:"var(--line)"}}><span>お支払い合計</span><span>{yen(total)}</span></div></div>
+      <div className="text-sm mt-3 space-y-1.5">
+        <div><span className="mute">梱包仕様：</span>発泡スチロール箱＋砕氷・水漏れ厳禁の密閉梱包</div>
+        <div><span className="mute">配送ルート：</span>広島市中央卸売市場［西区草津港］指定集荷ポイント → 中区エリア・約6km</div>
+        <div><span className="mute">予定到着時刻：</span><b>{eta}頃</b>（約35分）</div></div>
+      <div className="flex gap-2 mt-5">
+        <button onClick={close} className="flex-1 py-2.5 rounded-xl font-bold border" style={{borderColor:"var(--line)"}}>キャンセル</button>
+        <button onClick={confirm} className="flex-[2] py-2.5 rounded-xl font-bold text-white" style={{background:"#000"}}><span style={{color:"#06C167"}}>🚚</span> この内容で注文・配車を確定する</button></div></div></div>}
+
+function TrackView({orders,advance,goShop}){
+  if(!orders.length)return <div className="max-w-xl mx-auto px-4 py-16 text-center mute">進行中の注文はありません。<br/><button onClick={goShop} className="mt-3 font-bold underline" style={{color:"var(--sea)"}}>飲食店側で仕入れる</button></div>;
+  return <div className="max-w-2xl mx-auto px-4 py-6 space-y-4">
+    <h1 className="text-xl font-bold">配送状況</h1>
+    {orders.map(o=>{const L=["配車手配完了（Uber Direct連携）","市場で集荷中（発泡スチロール保冷・密閉確認）",`店舗へ配送中（到着予定 ${o.eta}頃）`,"納品完了（昼仕込みへ）"];
+      return <div key={o.id} className="card rounded-2xl p-4 pop">
+        <div className="flex justify-between items-start gap-2"><div><div className="font-bold">{o.item.name} {o.item.kg}kg</div><div className="text-xs mute">{o.item.origin} ／ お支払い {yen(o.item.price+DELIVERY)}</div></div>
+          <span className="text-xs font-bold px-2.5 py-1 rounded-full" style={o.step>=3?{background:"var(--leaf-bg)",color:"var(--leaf)"}:{background:"var(--sea-bg)",color:"var(--sea)"}}>{o.step>=3?"納品済み":"進行中"}</span></div>
+        <ol className="mt-4">{L.map((l,i)=>{const done=i<=o.step;return <li key={i} className="flex gap-3">
+          <div className="flex flex-col items-center"><div className="w-6 h-6 rounded-full grid place-items-center text-xs font-bold text-white shrink-0" style={{background:done?"var(--leaf)":"var(--line)"}}>{done?"✓":i+1}</div>{i<3&&<div className="w-0.5 flex-1 min-h-4" style={{background:i<o.step?"var(--leaf)":"var(--line)"}}/>}</div>
+          <div className={"pb-3 text-sm "+(i===o.step?"font-bold":done?"":"mute")}>{l}</div></li>})}</ol>
+        {o.step<3&&<button onClick={()=>advance(o.id)} className="text-xs mute underline">（デモ用）ステータスを次へ進める</button>}</div>})}</div>}
+
+function App(){
+  const [view,setView]=useState("shop");const [items,setItems]=useState(SEED);
+  const [biz,setBiz]=useState("イタリアン");const [pending,setPending]=useState(null);const [orders,setOrders]=useState([]);
+  const active=orders.filter(o=>o.step<3).length;
+  const confirm=()=>{setOrders([{id:Date.now(),item:pending.it,eta:pending.eta,step:0},...orders]);setPending(null);setView("track")};
+  const tabs=[["market","市場側（出品）"],["shop","飲食店側（仕入）"],["track","配送状況"]];
+  return <div className="min-h-screen">
+    <header className="sticky top-0 z-20 card border-x-0 border-t-0" style={{paddingTop:"env(safe-area-inset-top,0px)"}}>
+      <div className="max-w-5xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2"><div className="w-9 h-9 rounded-lg grid place-items-center text-lg" style={{background:"linear-gradient(135deg,var(--sea),var(--leaf))"}}>🌊</div>
+          <div><div className="font-black leading-tight">ヒロシマ鮮魚AIマッチ</div><div className="text-xs mute">広島市中央卸売市場 × 飲食店｜Uber Direct即時配送</div></div></div>
+        <div className="flex p-1 rounded-full" style={{background:"var(--bg)",border:"1px solid var(--line)"}} role="tablist">
+          {tabs.map(([k,l])=><button key={k} role="tab" aria-selected={view===k} onClick={()=>setView(k)} className="px-3 sm:px-4 py-1.5 rounded-full text-sm font-bold flex items-center gap-1.5"
+            style={view===k?{background:"var(--sea)",color:"#fff"}:{color:"var(--mute)"}}>{l}{k==="track"&&active>0&&<span className="text-xs px-1.5 rounded-full text-white" style={{background:"var(--warn)"}}>{active}</span>}</button>)}</div></div>
+      <div className="text-xs mute text-center py-1.5 px-2 overflow-x-auto whitespace-nowrap" style={{background:"var(--bg)",borderTop:"1px solid var(--line)"}}>
+        🕖 7:00–9:00 出品 → 🕘 9:00–11:00 発注・即時配送 → 🔪 昼仕込みで下処理 → 🌙 夜提供</div></header>
+    {view==="market"&&<MarketView onPublish={it=>setItems([it,...items])} goShop={()=>setView("shop")}/>}
+    {view==="shop"&&<ShopView items={items} biz={biz} setBiz={setBiz} onBuy={it=>setPending({it,eta:etaFromNow()})}/>}
+    {view==="track"&&<TrackView orders={orders} advance={id=>setOrders(orders.map(o=>o.id===id?{...o,step:Math.min(3,o.step+1)}:o))} goShop={()=>setView("shop")}/>}
+    <ConfirmModal it={pending&&pending.it} eta={pending&&pending.eta} close={()=>setPending(null)} confirm={confirm}/></div>}
+ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+</script>
+</body>
+</html>
