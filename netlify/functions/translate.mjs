@@ -24,7 +24,6 @@ export const handler = async (event) => {
   try {
     const body = JSON.parse(event.body || "{}");
 
-    // ===== モードA：クリック時のオンデマンド料理イメージ画像生成 =====
     if (body.mode === "image") {
       const { dishName = "", genre = "", ingredient = "" } = body;
       const imgPrompt = `プロのフードカメラマンが撮影した、飲食店で提供される「${dishName}」（業態:${genre}、主食材:${ingredient}）の美味しそうな完成料理写真。自然光、上品な盛り付け、文字やロゴなし、4:3構図。`;
@@ -86,7 +85,6 @@ export const handler = async (event) => {
       };
     }
 
-    // ===== モードB：食材の業態別AI翻訳（レシピ調理手順・下処理込み） =====
     const {
       category = "魚介類",
       name = "",
@@ -153,3 +151,32 @@ JSONスキーマ:
         if (!rawText) {
           errors.push({ model: m.name, error: "Empty response" });
           continue;
+        }
+
+        const cleaned = rawText.replace(/^```json\s*/i, "").replace(/```\s*$/, "").trim();
+        const parsed = JSON.parse(cleaned);
+
+        return {
+          statusCode: 200,
+          headers,
+          body: JSON.stringify({ ...parsed, aiPowered: true, usedModel: m.name }),
+        };
+      } catch (e) {
+        clearTimeout(timer);
+        errors.push({ model: m.name, error: e.name === "AbortError" ? "Timeout" : e.message });
+      }
+    }
+
+    return {
+      statusCode: 500,
+      headers,
+      body: JSON.stringify({ error: "All models failed", details: errors }),
+    };
+  } catch (err) {
+    return {
+      statusCode: 500,
+      headers,
+      body: JSON.stringify({ error: err.message }),
+    };
+  }
+};
