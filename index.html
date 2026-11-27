@@ -704,7 +704,7 @@ function AboutView({goShop,goMarket}){
 }
 
 function App(){
-  const [view,setView]=useState("shop");const [items,setItems]=useState(SEED);
+  const [view,setView]=useState("about");const [items,setItems]=useState(SEED);
   const [biz,setBiz]=useState("イタリアン");const [pending,setPending]=useState(null);const [orders,setOrders]=useState([]);
   const active=orders.filter(o=>o.step<3).length;
   const confirm=()=>{setOrders([{id:Date.now(),item:pending.it,eta:pending.eta,step:0},...orders]);setPending(null);setView("track")};
