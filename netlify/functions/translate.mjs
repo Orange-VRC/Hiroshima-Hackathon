@@ -15,18 +15,8 @@ export const handler = async (event) => {
     return { statusCode: 500, headers, body: JSON.stringify({ error: "GEMINI_API_KEY is not set" }) };
   }
 
-  // GETで直接アクセスしたときに、このAPIキーで使えるモデル一覧を表示する診断機能
   if (event.httpMethod === "GET") {
-    try {
-      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`);
-      const d = await r.json();
-      const models = (d.models || [])
-        .filter((m) => m.supportedGenerationMethods?.includes("generateContent"))
-        .map((m) => m.name);
-      return { statusCode: 200, headers, body: JSON.stringify({ availableModels: models }, null, 2) };
-    } catch (e) {
-      return { statusCode: 500, headers, body: JSON.stringify({ error: e.message }) };
-    }
+    return { statusCode: 200, headers, body: JSON.stringify({ status: "ok" }) };
   }
 
   try {
@@ -54,53 +44,68 @@ ${safetyRule}
 JSONスキーマ:
 {"risk":"調理リスク1文","avoid":"回避法1文","menus":{"イタリアン":["料理1","料理2"],"和食":["料理1","料理2"],"居酒屋":["料理1","料理2"]},"steps":{"イタリアン":["手順1","手順2","手順3"],"和食":["手順1","手順2","手順3"],"居酒屋":["手順1","手順2","手順3"]}}`;
 
-    // 8秒でタイムアウトさせて空レスポンスを防ぐ
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
+    // 混雑しにくい順＋軽量高速モデルの3段構え（1回あたり最大5秒で次へ切替）
+    const models = ["gemini-3.7-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash"];
+    const errors = [];
 
-    const model = "gemini-3.8-flash";
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: controller.signal,
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: {
-            responseMimeType: "application/json",
-            temperature: 0.4,
-            maxOutputTokens: 1024,
-          },
-        }),
+    for (const model of models) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      try {
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            signal: controller.signal,
+            body: JSON.stringify({
+              contents: [{ parts: [{ text: prompt }] }],
+              generationConfig: {
+                responseMimeType: "application/json",
+                temperature: 0.4,
+                maxOutputTokens: 1024,
+              },
+            }),
+          }
+        );
+        clearTimeout(timer);
+
+        if (!res.ok) {
+          errors.push({ model, status: res.status });
+          continue;
+        }
+
+        const data = await res.json();
+        const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (!rawText) {
+          errors.push({ model, error: "Empty response" });
+          continue;
+        }
+
+        const cleaned = rawText.replace(/^```json\s*/i, "").replace(/```\s*$/, "").trim();
+        const parsed = JSON.parse(cleaned);
+
+        return {
+          statusCode: 200,
+          headers,
+          body: JSON.stringify({ ...parsed, aiPowered: true, usedModel: model }),
+        };
+      } catch (e) {
+        clearTimeout(timer);
+        errors.push({ model, error: e.name === "AbortError" ? "Timeout" : e.message });
       }
-    );
-    clearTimeout(timer);
-
-    if (!res.ok) {
-      const errText = await res.text();
-      return { statusCode: 500, headers, body: JSON.stringify({ model, status: res.status, error: errText }) };
     }
-
-    const data = await res.json();
-    const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!rawText) {
-      return { statusCode: 500, headers, body: JSON.stringify({ model, error: "Empty response", data }) };
-    }
-
-    const cleaned = rawText.replace(/^```json\s*/i, "").replace(/```\s*$/, "").trim();
-    const parsed = JSON.parse(cleaned);
 
     return {
-      statusCode: 200,
+      statusCode: 500,
       headers,
-      body: JSON.stringify({ ...parsed, aiPowered: true }),
+      body: JSON.stringify({ error: "All models failed", details: errors }),
     };
   } catch (err) {
     return {
       statusCode: 500,
       headers,
-      body: JSON.stringify({ error: err.name === "AbortError" ? "Timeout (8s exceeded)" : err.message }),
+      body: JSON.stringify({ error: err.message }),
     };
   }
 };
