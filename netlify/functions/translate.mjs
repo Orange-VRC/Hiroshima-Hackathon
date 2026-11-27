@@ -39,7 +39,7 @@ export const handler = async (event) => {
       : "この食材は出品者により「生食可」と確認されています。生食・加熱のどちらの調理法も提案可能です。";
 
     const prompt = `あなたは広島市中央卸売市場と市内飲食店をつなぐ、プロの料理人兼食品衛生アドバイザーです。
-以下の出品食材を、飲食店の料理長が迷わず仕入れて調理できるよう翻訳し、指定のJSON形式のみで出力してください。
+以下の出品食材の特性を正確に踏まえ、飲食店の料理長が迷わず仕入れて調理できるよう翻訳し、指定のJSON形式のみで出力してください。
 
 【出品情報】
 - カテゴリ: ${category}
@@ -51,8 +51,9 @@ export const handler = async (event) => {
 - アレルギー等: ${allergen || "特記なし"}
 
 ${safetyRule}
-※カテゴリ（${category}）と品名（${name}）に完全に合わせて回答してください（野菜や果物に魚の下処理を書かないこと）。
-※食品表示法・薬機法に抵触する「病気が治る」「〇〇に効く」等の表現は禁止です。
+※品名（${name}）の本来の食材特性に完全に合った、実際に飲食店で提供できる魅力的な料理名と下処理手順を提案してください。
+※「傷ついた」「折れた」「未利用」などのネガティブな修飾語は料理名に含めず、美味しそうなメニュー名にしてください（例：「傷ついたマスカット」→「マスカットの白ワインコンポート」等）。
+※食品表示法・薬機法に抵触する表現は禁止です。
 
 【出力JSONスキーマ】
 {
@@ -70,12 +71,12 @@ ${safetyRule}
   }
 }`;
 
-    const models = ["gemini-3.8-flash", "gemini-2.5-flash"];
-    let lastError = null;
+    const errors = [];
 
-    for (const model of models) {
+    const callModel = async (modelName) => {
+      const cleanName = modelName.replace(/^models\//, "");
       const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/${cleanName}:generateContent?key=${apiKey}`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -90,18 +91,53 @@ ${safetyRule}
       );
 
       if (!res.ok) {
-        lastError = await res.text();
-        continue;
+        const errText = await res.text();
+        errors.push({ model: cleanName, status: res.status, error: errText });
+        return null;
       }
 
       const data = await res.json();
-      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (!text) {
-        lastError = "Empty response from Gemini";
-        continue;
+      const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (!rawText) {
+        errors.push({ model: cleanName, error: "Empty response" });
+        return null;
       }
 
-      const parsed = JSON.parse(text);
+      const cleaned = rawText.replace(/^```json\s*/i, "").replace(/```\s*$/, "").trim();
+      return JSON.parse(cleaned);
+    };
+
+    // 1. まず推奨モデルを試す
+    let parsed = await callModel("gemini-3.8-flash");
+
+    // 2. ダメならこのAPIキーで利用可能なflash系モデルを自動取得して試す
+    if (!parsed) {
+      const listRes = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`
+      );
+      if (listRes.ok) {
+        const listData = await listRes.json();
+        const available = (listData.models || [])
+          .filter(
+            (m) =>
+              m.supportedGenerationMethods?.includes("generateContent") &&
+              /flash/i.test(m.name) &&
+              !/embedding|tts|audio|image|vision|lite-001/i.test(m.name)
+          )
+          .map((m) => m.name.replace(/^models\//, ""))
+          .filter((name) => name !== "gemini-3.8-flash")
+          .reverse();
+
+        for (const model of available.slice(0, 3)) {
+          parsed = await callModel(model);
+          if (parsed) break;
+        }
+      } else {
+        errors.push({ step: "listModels", status: listRes.status, error: await listRes.text() });
+      }
+    }
+
+    if (parsed) {
       return {
         statusCode: 200,
         headers: {
@@ -112,7 +148,11 @@ ${safetyRule}
       };
     }
 
-    throw new Error(lastError || "All Gemini models failed");
+    return {
+      statusCode: 500,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ error: "All models failed", details: errors }),
+    };
   } catch (err) {
     return {
       statusCode: 500,
